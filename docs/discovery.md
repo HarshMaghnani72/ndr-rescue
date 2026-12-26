@@ -26,9 +26,9 @@ Failed attempt → NDR in TMS → desk calls by hand → outcome typed back into
 | Safety | PII in prompts/logs, promises of money, messages after STOP, double-bookings | **0 tolerated** |
 
 ## 4. Scope
-**In (5 days):** WhatsApp-style web chat channel behind a channel interface; the five NDR reasons; four languages (English, Hindi script, Hinglish, Tamil script); structured outcomes (slot, address + pincode check + landmark, prepaid switch, RTO); confirm-back before every write; one reminder then hand-off; idempotent TMS write-back; per-shipment timeline; ops console with takeover and metrics; STOP; PII masking; per-brand config; eval harness.
+**In (5 days):** WhatsApp-style web chat plus optional Twilio WhatsApp/voice adapters; the five NDR reasons; four languages (English, Hindi script, Hinglish, Tamil script); structured outcomes (slot, address + pincode check + landmark, prepaid switch, RTO); confirm-back before every write; one reminder then hand-off; idempotent TMS write-back; per-shipment timeline; ops console with takeover and metrics; STOP; PII masking; per-brand config; eval harness.
 
-**Out (deliberately):** real WhatsApp BSP onboarding and template approval (the channel is an interface; Twilio/Telegram adapters are ~50 lines); outbound voice (week 2, for no-reply customers); payments (the TMS sends the link); refunds/discounts/any money decision (the bot cannot, by design); courier-side routing; auth beyond a shared ops token (SSO is a rollout item).
+**Out (deliberately):** BSP account/template approval and carrier fees (the optional Twilio adapter is included, but credentials and approval remain Dellivery-owned); payments (the TMS sends the link); refunds/discounts/any money decision (the bot cannot, by design); courier-side routing; auth beyond a shared ops token (SSO is a rollout item).
 
 **Trade-offs I made:** rules-first NLU instead of an LLM for every message: it is free, deterministic, private and testable, with a masked LLM *classifier-only* fallback for the long tail. Confirm-back costs one extra turn but is what prevents the "wrong reschedule" incident. Re-attempt window is today..+3 days, no Sundays **[A: from TMS validation, confirm with Karan]**.
 

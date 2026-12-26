@@ -6,6 +6,7 @@ import logging
 import time
 
 from .agent import Agent
+from .channels import TwilioChannel
 from .clock import IST
 from .pii import tenant_id_for, tenant_phone_hash
 from .store import Store
@@ -26,8 +27,10 @@ def _parse_ts(v) -> float | None:
 
 
 class Orchestrator:
-    def __init__(self, settings, store: Store, pool: TMSPool, agent: Agent, wb: WriteBack):
+    def __init__(self, settings, store: Store, pool: TMSPool, agent: Agent, wb: WriteBack,
+                 channels: TwilioChannel | None = None):
         self.s, self.store, self.pool, self.agent, self.wb = settings, store, pool, agent, wb
+        self.channels = channels
         self.default_key = settings.tms_api_key
         self._tasks: list[asyncio.Task] = []
         self.poll_failures = 0
@@ -35,6 +38,9 @@ class Orchestrator:
     # ---------------------------------------------------------------- conversation creation
     def start_conversation(self, ndr: dict, tms_key: str, channel: str = "web") -> dict | None:
         tenant = tenant_id_for(tms_key)
+        existing = self.store.conversation_for_ndr(tenant, ndr.get("ndr_id", "")) if ndr.get("ndr_id") else None
+        if existing:
+            return existing
         cust = ndr.get("customer") or {}
         addr = ndr.get("address") or {}
         items = ndr.get("items") or [{}]
@@ -87,7 +93,8 @@ class Orchestrator:
         fresh.sort(key=lambda n: n.get("attempted_at") or "", reverse=True)  # newest failures first: the 30-min clock
         for ndr in fresh[:cap]:
             if self.store.mark_seen(tenant, ndr["ndr_id"], ndr["awb"]):
-                self.start_conversation(ndr, key)
+                conv = self.start_conversation(ndr, key, channel="whatsapp" if self.channels and self.channels.whatsapp_enabled else "web")
+                await self._deliver(conv)
                 started += 1
         return started
 
@@ -97,8 +104,12 @@ class Orchestrator:
         if not ndr.get("awb") or not ndr.get("ndr_id"):
             return False
         key = await self.ensure_key()
+        if not key:
+            log.warning("dropping webhook without a usable TMS key; polling will retry intake")
+            return False
         if self.store.mark_seen(tenant_id_for(key), ndr["ndr_id"], ndr["awb"]):
-            self.start_conversation(ndr, key)
+            conv = self.start_conversation(ndr, key, channel="whatsapp" if self.channels and self.channels.whatsapp_enabled else "web")
+            await self._deliver(conv)
             return True
         return False
 
@@ -107,9 +118,14 @@ class Orchestrator:
         now = time.time()
         for c in self.store.due_for_reminder(now, self.s.reminder_after_s):
             await self.agent.on_silence(c["id"])
+            await self._deliver(self.store.get_conversation(c["id"]))
         gap = max(self.s.handoff_after_s - self.s.reminder_after_s, 60)
         for c in self.store.due_for_handoff(now, gap):
             await self.agent.on_silence(c["id"])
+            fresh = self.store.get_conversation(c["id"])
+            if fresh and fresh.get("status") == "no_reply":
+                await self._voice_once(fresh)
+            await self._deliver(fresh)
         before = {w["idem_key"]: w["conv_id"] for w in self.store.pending_writebacks()}
         if before:
             await self.wb.retry_pending()
@@ -117,6 +133,26 @@ class Orchestrator:
                 w = self.store.get_writeback(key)
                 if w and w["status"] != "pending":
                     await self.agent.finalize_after_retry(cid)
+
+    async def _deliver(self, conv: dict | None) -> None:
+        if not self.channels or not conv:
+            return
+        try:
+            await self.channels.deliver_pending(conv)
+        except Exception as exc:
+            self.store.log(conv["awb"], conv["id"], "channel_delivery_failed", {"error": type(exc).__name__})
+
+    async def _voice_once(self, conv: dict) -> None:
+        if not self.channels or not self.channels.voice_enabled or conv.get("voice_call_attempted"):
+            return
+        self.store.update_conversation(conv["id"], voice_call_attempted=1)
+        self.store.log(conv["awb"], conv["id"], "voice_call_requested", {})
+        try:
+            sid = await self.channels.place_voice_call(conv)
+            self.store.update_conversation(conv["id"], voice_call_sid=sid)
+            self.store.log(conv["awb"], conv["id"], "voice_call_ok", {})
+        except Exception as exc:
+            self.store.log(conv["awb"], conv["id"], "voice_call_failed", {"error": type(exc).__name__})
 
     async def _poll_loop(self) -> None:
         while True:

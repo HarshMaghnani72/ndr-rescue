@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from . import metrics
 from .agent import Agent
 from .brands import BrandConfig
+from .channels import TwilioChannel
 from .clock import Clock
 from .llm import LLMClient, LLMFallback
 from .rewrite import Rewriter
@@ -62,7 +63,8 @@ def create_app(settings: Settings | None = None, *, tms_transport: httpx.AsyncBa
     wb = WriteBack(store, pool)
     llm_client = llm_client or LLMClient(s)
     agent = Agent(store, wb, pool, BrandConfig(s.brands_config), clock, s, llm=LLMFallback(s, llm_client), rewriter=Rewriter(s, llm_client))
-    orch = Orchestrator(s, store, pool, agent, wb)
+    channels = TwilioChannel(s, store)
+    orch = Orchestrator(s, store, pool, agent, wb, channels)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -156,6 +158,7 @@ def create_app(settings: Settings | None = None, *, tms_transport: httpx.AsyncBa
             await agent.on_customer_message(cid, body.text)
         except KeyError:
             raise HTTPException(404, "unknown conversation")
+        await channels.deliver_pending(store.get_conversation(cid) or {})
         return {"ok": True}
 
     @app.get("/api/chat/{cid}/messages")
@@ -173,6 +176,34 @@ def create_app(settings: Settings | None = None, *, tms_transport: httpx.AsyncBa
         except ValueError:
             raise HTTPException(400, "bad json")
         return {"accepted": await orch.on_webhook(payload)}
+
+    @app.post("/api/webhooks/twilio/whatsapp")
+    async def twilio_whatsapp(request: Request):
+        """Receive a Twilio WhatsApp message and send agent replies via REST."""
+        from urllib.parse import parse_qs
+        raw = (await request.body()).decode("utf-8", errors="replace")
+        params = {k: v[0] for k, v in parse_qs(raw).items()}
+        url = s.public_url.rstrip("/") + "/api/webhooks/twilio/whatsapp" if s.public_url else str(request.url)
+        if not channels.valid_signature(url, params, request.headers.get("X-Twilio-Signature")):
+            raise HTTPException(403, "invalid Twilio signature")
+        event_id = params.get("MessageSid") or params.get("SmsSid")
+        if event_id and not store.claim_channel_event("twilio", event_id):
+            return {"ok": True, "duplicate": True}
+        key = await orch.ensure_key()
+        conv = store.conversation_for_phone(tenant_id_for(key), params.get("From", "").removeprefix("whatsapp:"))
+        if not conv:
+            raise HTTPException(404, "no active conversation for this number")
+        try:
+            await agent.on_customer_message(conv["id"], params.get("Body", ""))
+            await channels.deliver_pending(store.get_conversation(conv["id"]) or conv)
+        except Exception:
+            log.exception("Twilio WhatsApp message handling failed")
+            raise HTTPException(502, "message handling failed")
+        return {"ok": True}
+
+    @app.get("/api/channels/status", dependencies=[Depends(ops_auth)])
+    async def channel_status():
+        return {"twilio_whatsapp": channels.whatsapp_enabled, "twilio_voice": channels.voice_enabled}
 
     # ------------------------------------------------------------ ops console API
     @app.get("/api/console/metrics", dependencies=[Depends(ops_auth)])
@@ -221,6 +252,7 @@ def create_app(settings: Settings | None = None, *, tms_transport: httpx.AsyncBa
         if c["status"] == "opted_out":
             raise HTTPException(409, "customer opted out: messaging is blocked")
         await agent.human_message(cid, body.text, c.get("human_agent") or "ops")
+        await channels.deliver_pending(store.get_conversation(cid) or c)
         return {"ok": True}
 
     @app.post("/api/console/conversations/{cid}/action", dependencies=[Depends(ops_auth)])
@@ -253,7 +285,8 @@ def create_app(settings: Settings | None = None, *, tms_transport: httpx.AsyncBa
             raise HTTPException(502, f"TMS: {e}")
         ndr = ndr.get("ndr", ndr) if isinstance(ndr, dict) else ndr
         store.mark_seen(tenant_id_for(key), ndr["ndr_id"], ndr["awb"])
-        conv = orch.start_conversation(ndr, key)
+        conv = orch.start_conversation(ndr, key, channel="whatsapp" if channels.whatsapp_enabled else "web")
+        await channels.deliver_pending(conv)
         return {"conversation_id": conv["id"], "awb": conv["awb"]}
 
     @app.get("/api/console/facets", dependencies=[Depends(ops_auth)])

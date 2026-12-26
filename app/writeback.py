@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .store import Store
+from .pii import mask_pin
 from .tms import TMSClientError, TMSPool, TMSUnavailable
 
 log = logging.getLogger("writeback")
@@ -139,4 +140,11 @@ class WriteBack:
 
 def _safe_payload(action: str, payload: dict) -> dict:
     """Timeline keeps what ops need, but never full phone numbers."""
-    return {k: v for k, v in payload.items() if k != "phone"}
+    out = {k: v for k, v in payload.items() if k not in {"phone", "line1", "landmark"}}
+    if payload.get("line1"):
+        out["line1"] = "[ADDRESS]"
+    if payload.get("landmark"):
+        out["landmark"] = "[LANDMARK]"
+    if payload.get("pincode"):
+        out["pincode"] = mask_pin(str(payload["pincode"]))
+    return out

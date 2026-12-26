@@ -20,4 +20,4 @@
 ## Scoping answers
 - Why not an LLM for everything? Cost, privacy, determinism. It earns its place only on the long tail, masked, classify-only.
 - Why confirm-back? Wrong reschedule costs more than one extra message.
-- What I'd do in week 2: voice call for no-reply, real WhatsApp BSP adapter, auth/SSO, delivered-on-reattempt feedback loop.
+- What I'd do in week 2: complete Dellivery's WhatsApp BSP/template approval, add auth/SSO, and close the delivered-on-reattempt feedback loop. The Twilio WhatsApp and voice adapters are already wired behind credentials for the pilot.

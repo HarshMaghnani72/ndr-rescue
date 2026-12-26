@@ -61,13 +61,24 @@ class Agent:
     def _persist(self, conv: dict, text: str, sender: str = "bot") -> str:
         now = time.time()
         self.store.add_message(conv["id"], "out", sender, text)
-        self.store.log(conv["awb"], conv["id"], "message_out", {"sender": sender, "text": text})
+        self.store.log(conv["awb"], conv["id"], "message_out", {"sender": sender, "text": self._masked_log_text(conv, text)})
         upd = {"last_outbound_at": now, "msgs_out": (conv.get("msgs_out") or 0) + 1}
         if not conv.get("first_contact_at"):
             upd["first_contact_at"] = now
         conv.update(upd)
         self.store.update_conversation(conv["id"], **upd)
         return text
+
+    @staticmethod
+    def _masked_log_text(conv: dict, text: str) -> str:
+        """Keep message bodies useful for debugging without retaining customer PII."""
+        ad = (conv.get("slots") or {}).get("addr") or {}
+        masker = Masker(
+            names=[conv.get("customer_name") or ""],
+            extra=[conv.get("phone") or "", conv.get("orig_line1") or "", conv.get("city") or "",
+                   ad.get("line1") or "", ad.get("landmark") or "", ad.get("pincode") or ""],
+        )
+        return masker.mask(text)
 
     def _flush_sync(self, conv: dict) -> list[str]:
         return [self._persist(conv, i["text"], i["sender"]) for i in self._queue.pop(conv["id"], [])]
@@ -140,7 +151,7 @@ class Agent:
         today = self.clock.now().date()
         self._last_in[cid] = text
         self.store.add_message(cid, "in", "customer", text)
-        self.store.log(awb, cid, "message_in", {"text": text})
+        self.store.log(awb, cid, "message_in", {"text": self._masked_log_text(conv, text)})
         self._set(conv, last_inbound_at=time.time())
         if conv["status"] in ("opted_out", "closed"):
             self.store.log(awb, cid, "ignored_after_close", {})

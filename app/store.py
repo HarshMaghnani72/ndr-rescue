@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS writebacks (
 );
 CREATE TABLE IF NOT EXISTS optouts (phone_hash TEXT PRIMARY KEY, awb TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS ndr_seen (tenant TEXT, ndr_id TEXT, awb TEXT, ts REAL, PRIMARY KEY (tenant, ndr_id));
+CREATE TABLE IF NOT EXISTS channel_events (provider TEXT, event_id TEXT, ts REAL, PRIMARY KEY (provider, event_id));
+CREATE TABLE IF NOT EXISTS channel_sends (provider TEXT, message_id INTEGER, external_id TEXT, created_at REAL,
+  PRIMARY KEY (provider, message_id));
 """
 
 JSON_COLS = {"slots", "pending"}
@@ -53,6 +56,13 @@ class Store:
             if path != ":memory:":
                 self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+            self._ensure_column("conversations", "voice_call_attempted", "INTEGER DEFAULT 0")
+            self._ensure_column("conversations", "voice_call_sid", "TEXT")
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        columns = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     # ---------- generic ----------
     def _q(self, sql: str, args: Iterable = ()) -> list[sqlite3.Row]:
@@ -108,6 +118,20 @@ class Store:
         rows = self._q(sql + " ORDER BY created_at DESC LIMIT 1", args)
         return self._conv(rows[0]) if rows else None
 
+    def conversation_for_ndr(self, tenant: str, ndr_id: str) -> dict | None:
+        """Return the conversation created for one tenant/NDR event, if any.
+
+        Webhooks and polling are intentionally both enabled.  This lookup makes
+        conversation creation itself idempotent as a second line of defence,
+        even if a caller bypasses the ``ndr_seen`` intake dedupe.
+        """
+        rows = self._q(
+            "SELECT * FROM conversations WHERE tenant=? AND ndr_id=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            [tenant, ndr_id],
+        )
+        return self._conv(rows[0]) if rows else None
+
     def list_conversations(self, status=None, reason=None, brand=None, language=None, q=None, mode=None,
                            needs_ops=None, limit=200) -> list[dict]:
         where, args = [], []
@@ -146,6 +170,33 @@ class Store:
 
     def messages(self, cid: str, after_id: int = 0) -> list[dict]:
         return [dict(r) for r in self._q("SELECT * FROM messages WHERE conv_id=? AND id>? ORDER BY id", [cid, after_id])]
+
+    def unsent_outbound(self, cid: str, provider: str) -> list[dict]:
+        return [dict(r) for r in self._q(
+            "SELECT m.* FROM messages m LEFT JOIN channel_sends s "
+            "ON s.message_id=m.id AND s.provider=? "
+            "WHERE m.conv_id=? AND m.direction='out' AND s.message_id IS NULL ORDER BY m.id",
+            [provider, cid],
+        )]
+
+    def mark_channel_sent(self, provider: str, message_id: int, external_id: str = "") -> None:
+        self._x("INSERT OR IGNORE INTO channel_sends (provider,message_id,external_id,created_at) VALUES (?,?,?,?)",
+                [provider, message_id, external_id, time.time()])
+
+    def claim_channel_event(self, provider: str, event_id: str) -> bool:
+        with self.lock:
+            cur = self.db.execute("INSERT OR IGNORE INTO channel_events (provider,event_id,ts) VALUES (?,?,?)",
+                                  [provider, event_id, time.time()])
+            return cur.rowcount == 1
+
+    def conversation_for_phone(self, tenant: str, phone: str) -> dict | None:
+        digits = "".join(ch for ch in (phone or "") if ch.isdigit())[-10:]
+        if not digits:
+            return None
+        rows = self._q("SELECT * FROM conversations WHERE tenant=? AND phone LIKE ? "
+                       "AND status IN ('open','needs_ops','no_reply') ORDER BY created_at DESC LIMIT 1",
+                       [tenant, "%" + digits])
+        return self._conv(rows[0]) if rows else None
 
     # ---------- timeline ----------
     def log(self, awb: str, conv_id: str | None, type_: str, detail: Any = None) -> None:

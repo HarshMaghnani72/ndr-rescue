@@ -37,6 +37,13 @@ class Settings:
     hash_secret: str = field(default_factory=lambda: os.getenv("HASH_SECRET", "change-me-in-prod"))
     brands_config: str = field(default_factory=lambda: os.getenv("BRANDS_CONFIG", "config/brands.yaml"))
     support_line: str = field(default_factory=lambda: os.getenv("SUPPORT_LINE", ""))
+    # --- optional Twilio channels ---
+    twilio_account_sid: str = field(default_factory=lambda: os.getenv("TWILIO_ACCOUNT_SID", ""))
+    twilio_auth_token: str = field(default_factory=lambda: os.getenv("TWILIO_AUTH_TOKEN", ""))
+    twilio_whatsapp_from: str = field(default_factory=lambda: os.getenv("TWILIO_WHATSAPP_FROM", ""))
+    twilio_voice_from: str = field(default_factory=lambda: os.getenv("TWILIO_VOICE_FROM", ""))
+    twilio_validate_signature: bool = field(default_factory=lambda: _b("TWILIO_VALIDATE_SIGNATURE", True))
+    twilio_timeout_s: float = field(default_factory=lambda: float(os.getenv("TWILIO_TIMEOUT_S", "10")))
     # --- LLM fallback (optional; rules handle the common paths with zero LLM cost) ---
     llm_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", ""))
     llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gemini-2.5-flash"))

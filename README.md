@@ -3,7 +3,7 @@
 AI agent that rescues failed cash-on-delivery shipments over a WhatsApp-style chat (English, Hindi, Hinglish, Tamil), fixes the problem, and writes the result back to the transport system (TMS), with an ops console on top.
 
 ```
-TMS (poll + webhook) -> orchestrator -> agent (state machine) -> channel (web chat) 
+TMS (poll + webhook) -> orchestrator -> agent (state machine) -> channels (web / WhatsApp / voice)
                                            |                         ^
                                            v                         |
                               idempotent write-back outbox -> TMS    ops console (takeover, timeline, metrics)
@@ -30,6 +30,20 @@ python -m eval.run_eval      # 300 sample chats via the real hooks, scored again
 python -m eval.run_eval --faults   # same, with 20% 500s and 30% of successful writes losing their response
 ```
 Latest: 300/300 outcome accuracy both runs, 0 double-bookings, INR 0.25 per rescued shipment (`eval/report*.md`). Caveat: the 300 samples are fairly templated; treat 100% as "no regressions", not as the real-world rate. The held-out conversations will be messier, which is why the unit tests probe Sundays, corrections, double confirmations, TMS outages and pincode rejection.
+
+## Optional Twilio WhatsApp + voice bonus
+
+Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM` and, for the
+no-reply bonus, `TWILIO_VOICE_FROM`. The app then:
+
+- labels polled/webhook-created conversations as WhatsApp and delivers each persisted outbound message once;
+- accepts `POST /api/webhooks/twilio/whatsapp` using Twilio's URL-encoded webhook format and validates `X-Twilio-Signature`;
+- finds the active conversation by tenant-scoped phone number and routes inbound text through the same agent;
+- places one localized voice call after the reminder and no-reply handoff, with the call attempt recorded in the timeline.
+
+The Twilio adapter is implemented with `httpx`; no SDK is required. Use a public HTTPS
+`PUBLIC_URL` and configure the Twilio WhatsApp sender webhook to
+`/api/webhooks/twilio/whatsapp`.
 
 ## Fluent Hindi / Tamil (optional LLM polish)
 Set `GEMINI_API_KEY` and in-session replies are rephrased by the model into natural Hindi, Hinglish, Tamil or English that mirrors the customer's register. The model never decides anything; the safety is enforced in code (`app/rewrite.py`):
@@ -66,7 +80,7 @@ I read the sandbox docs, but a few response shapes are inferred and isolated in 
 `Dockerfile` + `render.yaml` included (Render/Fly/any container host). Set `ENABLE_EVAL_HOOKS=1`, `OPS_TOKEN`, `HASH_SECRET`, and `PUBLIC_URL` (registers the webhook). Use a persistent disk for `DB_PATH`. Single-process by design (SQLite + in-process locks); for multiple replicas move the store to Postgres.
 
 ## Known limits
-Web chat only (channel adapter point is `Agent._say`); no voice; shared-token console auth; rules cover common Hinglish/Tamil phrasing, not all of it, so unmatched messages get a clarify and then a human.
+Web chat remains available without provider credentials; Twilio WhatsApp/voice are optional, shared-token console auth remains, and rules cover common Hinglish/Tamil phrasing with unmatched messages routed to clarify/human handling.
 
 ## Test logins / access
 There are no user accounts. The ops console (`/console`) and its API use one shared token: set `OPS_TOKEN` and the page prompts for it once (sent as `x-ops-token`). If `OPS_TOKEN` is empty the console is open (local dev only). The customer chat (`/chat`) needs no login: enter an AWB. Graders use the two `/api/eval/...` hooks with their own TMS key.
@@ -84,8 +98,8 @@ There are no user accounts. The ops console (`/console`) and its API use one sha
 | G2 per-brand config | done (`config/brands.yaml`) |
 | Bonus: pincode serviceability check; Hindi and Tamil script replies | done |
 | Gemini fluency layer | done, optional; tested with mocks only |
-| Bonus: outbound voice call | not built |
-| Real WhatsApp / Telegram / Twilio channel | not built (web chat only) |
+| Bonus: outbound voice call | done with optional Twilio REST adapter |
+| Real WhatsApp / Telegram / Twilio channel | done with optional Twilio WhatsApp adapter |
 
 ## AI usage log
 * **Claude (Anthropic) was used as a pair-programmer** to draft the architecture, code, tests, templates and docs in this repo from the problem statement and pilot pack. I reviewed, ran and adjusted it.
