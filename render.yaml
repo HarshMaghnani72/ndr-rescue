@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: dellivery-ndr-rescue
+    runtime: docker
+    plan: free            # use "starter" ($7) if you want it always-on and a persistent disk
+    healthCheckPath: /healthz
+    envVars:
+      - {key: ENABLE_EVAL_HOOKS, value: "1"}
+      - {key: POLL_ENABLED, value: "0"}        # the graders drive conversations through the hooks; no background polling needed
+      - {key: DB_PATH, value: /tmp/ndr_rescue.db}
+      - {key: TMS_BASE_URL, value: https://d2fx6o52qv8n2b.cloudfront.net}
+      - {key: OPS_TOKEN, generateValue: true}
+      - {key: HASH_SECRET, generateValue: true}
+      - {key: GEMINI_API_KEY, sync: false}     # optional

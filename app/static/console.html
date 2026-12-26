@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NDR Rescue · Ops console</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14181f;--mut:#667085;--line:#e4e7ec;--acc:#0b7a53;--warn:#b54708;--bad:#b42318;--blue:#175cd3}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#171c23;--ink:#e8ecf1;--mut:#8b95a5;--line:#273040;--acc:#3ccf91;--warn:#f79009;--bad:#f97066;--blue:#84adff}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+header h1{font-size:16px;margin:0}header .sp{flex:1}a{color:var(--blue)}
+button,select,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button.dng{color:var(--bad)}button:disabled{opacity:.5;cursor:default}
+#kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;padding:12px 16px}
+.k{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}.k b{display:block;font-size:20px}.k span{color:var(--mut);font-size:12px}
+main{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:12px;padding:0 16px 16px;height:calc(100vh - 190px);min-height:480px}
+.pane{background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0}
+.filters{display:flex;flex-wrap:wrap;gap:6px;padding:10px;border-bottom:1px solid var(--line)}.filters input{flex:1 1 100%}.filters select{flex:1 1 45%}
+#list{overflow:auto;flex:1}.row{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer}.row:hover,.row.sel{background:color-mix(in srgb,var(--blue) 10%,transparent)}
+.row .t{display:flex;justify-content:space-between;gap:8px;font-weight:600}.row .s{color:var(--mut);font-size:12px}
+.pill{display:inline-block;border-radius:99px;padding:1px 8px;font-size:11px;border:1px solid var(--line);color:var(--mut);margin-right:4px}
+.pill.rescued{color:var(--acc);border-color:var(--acc)}.pill.rto,.pill.closed,.pill.opted_out{color:var(--bad);border-color:var(--bad)}.pill.needs_ops,.pill.no_reply,.pill.human{color:var(--warn);border-color:var(--warn)}
+#head{padding:10px 14px;border-bottom:1px solid var(--line)}#head .meta{color:var(--mut);font-size:12px}
+.tabs{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--line)}.tabs button.on{background:var(--ink);color:var(--bg)}
+#body{flex:1;overflow:auto;padding:12px;background:var(--bg)}
+.msg{max-width:78%;margin:4px 0;padding:7px 11px;border-radius:12px;white-space:pre-wrap;word-break:break-word}
+.msg.in{background:var(--card);border:1px solid var(--line)}.msg.out{margin-left:auto;background:color-mix(in srgb,var(--acc) 22%,var(--card))}.msg.human{margin-left:auto;background:color-mix(in srgb,var(--blue) 22%,var(--card))}
+.msg small{display:block;color:var(--mut);font-size:11px}
+.ev{display:grid;grid-template-columns:78px 150px 1fr;gap:8px;padding:5px 0;border-bottom:1px dashed var(--line);font-size:12px}.ev code{color:var(--mut);word-break:break-all}
+#act{padding:10px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px;align-items:center}#act input[type=text]{flex:1 1 220px}
+.empty{color:var(--mut);padding:24px;text-align:center}
+@media(max-width:800px){main{grid-template-columns:1fr;height:auto}#list{max-height:320px}}
+</style></head><body>
+<header><h1>NDR Rescue · Ops console</h1><span class="pill" id="live">live</span><span class="sp"></span>
+<button id="poll">Poll TMS now</button><button id="demo">+ Demo NDR</button><a href="/chat" target="_blank">Open customer chat ↗</a></header>
+<div id="kpis"></div>
+<main>
+<section class="pane"><div class="filters">
+<input id="q" placeholder="Search AWB / name / id">
+<select id="f-status"><option value="">All statuses</option><option>open</option><option>rescued</option><option>rto</option><option>needs_ops</option><option>no_reply</option><option>opted_out</option><option>closed</option></select>
+<select id="f-reason"><option value="">All reasons</option></select>
+<select id="f-brand"><option value="">All brands</option></select>
+<select id="f-language"><option value="">All languages</option></select>
+<select id="f-mode"><option value="">Bot + human</option><option value="human">Human takeover</option><option value="bot">Bot only</option></select>
+<label style="flex:1 1 45%;display:flex;gap:6px;align-items:center"><input type="checkbox" id="f-ops" style="flex:0">Needs ops only</label>
+</div><div id="list"></div></section>
+<section class="pane" id="detail"><div class="empty">Select a conversation</div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);let TOKEN=sessionStorage.getItem('ops')||'';let sel=null,tab='chat',facetsLoaded=false;
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+async function api(path,opt={}){opt.headers=Object.assign({'content-type':'application/json','x-ops-token':TOKEN},opt.headers||{});
+ const r=await fetch(path,opt);if(r.status===401){TOKEN=prompt('Ops token')||'';sessionStorage.setItem('ops',TOKEN);return api(path,opt)}
+ if(!r.ok){const t=await r.text();throw new Error(t)}return r.json()}
+const dur=s=>s==null?'–':s<90?Math.round(s)+'s':s<5400?Math.round(s/60)+'m':(s/3600).toFixed(1)+'h';
+function kpis(m){const k=[['Contacted',m.contacted],['Replied',m.reply_rate_pct+'%'],['Rescued',m.rescued+' ('+m.rescued_pct+'%)'],['RTO confirmed',m.rto_confirmed],['In progress',m.in_progress],
+ ['Needs ops',m.needs_ops],['Human mode',m.human_mode],['Median time to resolve',dur(m.median_time_to_resolve_s)],['Contact ≤30m',m.first_contact_within_30m_pct+'%'],
+ ['₹ / rescued',m.cost_per_rescued_inr==null?'–':'₹'+m.cost_per_rescued_inr],['RTO cost avoided','₹'+m.est_rto_cost_avoided_inr]];
+ const box=$('#kpis');box.replaceChildren(...k.map(([l,v])=>{const d=el('div','k');d.append(el('b','',v),el('span','',l));return d}))}
+function fill(id,vals){const s=$(id);const cur=s.value;const first=s.options[0];s.replaceChildren(first,...vals.map(v=>{const o=el('option','',v);o.value=v;return o}));s.value=cur}
+async function facets(){const f=await api('/api/console/facets');fill('#f-reason',f.reason);fill('#f-brand',f.brand);fill('#f-language',f.language)}
+function qs(){const p=new URLSearchParams();for(const k of ['status','reason','brand','language','mode']){const v=$('#f-'+k).value;if(v)p.set(k,v)}
+ if($('#q').value)p.set('q',$('#q').value);if($('#f-ops').checked)p.set('needs_ops','true');return p.toString()}
+async function list(){const d=await api('/api/console/conversations?'+qs());const box=$('#list');
+ if(!d.items.length){box.replaceChildren(el('div','empty','No conversations match. Try “Poll TMS now” or “+ Demo NDR”.'));return}
+ box.replaceChildren(...d.items.map(c=>{const r=el('div','row'+(c.id===sel?' sel':''));const t=el('div','t');t.append(el('span','',c.customer_name||c.awb),el('span','',c.awb));
+  const s=el('div','s');const st=el('span','pill '+c.status,c.status);s.append(st);if(c.mode==='human')s.append(el('span','pill human','human'));if(c.needs_ops)s.append(el('span','pill needs_ops','needs ops'));
+  s.append(document.createTextNode(` ${c.reason||''} · ${c.brand||''} · ${c.language||''}`));r.append(t,s);r.onclick=()=>{sel=c.id;detail();list()};return r}))}
+async function detail(){if(!sel)return;const d=await api('/api/console/conversations/'+sel);const c=d.conversation;const root=$('#detail');
+ const head=el('div');head.id='head';const h=el('div','', `${c.customer_name||''} · ${c.awb}`);h.style.fontWeight=600;
+ const meta=el('div','meta',`${c.brand} · ${c.reason} · ${c.language} · ${c.phone} · state ${c.state}${c.outcome?' · outcome '+c.outcome:''}`);head.append(h,meta);
+ if(c.ops_note){const n=el('div','meta','⚠ '+c.ops_note);n.style.color='var(--warn)';head.append(n)}
+ const tabs=el('div','tabs');for(const [k,l] of [['chat','Conversation'],['timeline','Shipment timeline'],['wb','TMS write-backs']]){const b=el('button',tab===k?'on':'',l);b.onclick=()=>{tab=k;detail()};tabs.append(b)}
+ const body=el('div');body.id='body';
+ if(tab==='chat')d.messages.forEach(m=>{const x=el('div','msg '+(m.direction==='in'?'in':m.sender==='human'?'human':'out'),m.text);x.append(el('small','',(m.direction==='in'?'customer':m.sender)+' · '+new Date(m.ts*1000).toLocaleTimeString()));body.append(x)});
+ if(tab==='timeline')d.timeline.forEach(e=>{const r=el('div','ev');r.append(el('span','',new Date(e.ts*1000).toLocaleTimeString()),el('b','',e.type),el('code','',e.detail?JSON.stringify(e.detail):''));body.append(r)});
+ if(tab==='wb'){if(!d.writebacks.length)body.append(el('div','empty','No write-backs yet'));d.writebacks.forEach(w=>{const r=el('div','ev');r.append(el('b','',w.action),el('span','',w.status+' · '+w.attempts+' attempts'),el('code','',w.idem_key+(w.last_error?' · '+w.last_error:'')));body.append(r)})}
+ const act=el('div');act.id='act';const human=c.mode==='human';const closed=c.status==='opted_out';
+ const mk=(t,fn,cls)=>{const b=el('button',cls||'',t);b.onclick=async()=>{try{await fn();await refresh()}catch(e){alert(e.message)}};return b};
+ if(!human)act.append(mk('Take over',()=>api(`/api/console/conversations/${c.id}/takeover`,{method:'POST',body:JSON.stringify({agent:'ops'})}),'pri'));
+ else{const inp=el('input');inp.type='text';inp.placeholder='Message the customer…';const send=mk('Send',async()=>{if(!inp.value.trim())return;await api(`/api/console/conversations/${c.id}/message`,{method:'POST',body:JSON.stringify({text:inp.value})})},'pri');inp.onkeydown=e=>{if(e.key==='Enter')send.click()};send.disabled=closed;inp.disabled=closed;
+  const d1=el('input');d1.type='date';const sl=el('select');['morning','afternoon','evening'].forEach(x=>sl.append(el('option','',x)));
+  act.append(inp,send,mk('Hand back to bot',()=>api(`/api/console/conversations/${c.id}/handback`,{method:'POST'})),d1,sl,
+   mk('Reschedule',()=>api(`/api/console/conversations/${c.id}/action`,{method:'POST',body:JSON.stringify({action:'reattempt',date:d1.value,slot:sl.value})})),
+   mk('Confirm RTO',()=>{if(confirm('Mark this shipment RTO?'))return api(`/api/console/conversations/${c.id}/action`,{method:'POST',body:JSON.stringify({action:'rto'})})},'dng'))}
+ if(closed)act.append(el('span','meta','Customer opted out: messaging is blocked.'));
+ root.replaceChildren(head,tabs,body,act);if(tab==='chat')body.scrollTop=body.scrollHeight}
+async function refresh(){try{kpis(await api('/api/console/metrics'));if(!facetsLoaded){await facets();facetsLoaded=true}await list();if(sel&&!document.activeElement.matches('#act input,#act select'))await detail();$('#live').textContent='live';}catch(e){$('#live').textContent='offline'}}
+['q','f-status','f-reason','f-brand','f-language','f-mode','f-ops'].forEach(i=>document.getElementById(i).addEventListener('input',list));
+$('#poll').onclick=async()=>{await api('/api/console/poll?limit=10',{method:'POST'});facetsLoaded=false;refresh()};
+$('#demo').onclick=async()=>{const r=await api('/api/console/sandbox-ndr',{method:'POST'});sel=r.conversation_id;facetsLoaded=false;await refresh();window.open('/chat?awb='+r.awb,'_blank')};
+refresh();setInterval(refresh,3000);
+</script></body></html>

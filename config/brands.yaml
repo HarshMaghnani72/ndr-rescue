@@ -1,0 +1,24 @@
+# Per-brand configuration (G2). Anything not listed falls back to `default`.
+# tone:            friendly | formal   (salutation + register of the opening message)
+# languages:       languages the brand allows us to use (the agent falls back to English otherwise)
+# allowed_actions: what the agent may write back without a human: reattempt, address_update, prepaid, rto
+# reattempt_slots: slots the brand's couriers actually run
+# support_line:    shown when we close politely / hand over
+default:
+  tone: friendly
+  languages: [en, hi, hinglish, ta]
+  allowed_actions: [reattempt, address_update, prepaid, rto]
+  reattempt_slots: [morning, afternoon, evening]
+  support_line: "our support team"
+  llm_rewrite: true          # natural-language polish of in-session replies (needs ANTHROPIC_API_KEY)
+
+brands:
+  Snitch:
+    tone: formal
+  Lenskart Lite:
+    tone: formal
+  Mamaearth:
+    tone: friendly
+  # Example of tightening a brand (uncomment to try): high-value orders keep a human in the loop.
+  # Bombay Shaving Co:
+  #   allowed_actions: [reattempt, address_update, rto]   # no prepaid switches without ops
